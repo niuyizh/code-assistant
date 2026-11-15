@@ -1,0 +1,11 @@
+{
+  "task_id": "quixbugs-mergesort",
+  "program": "mergesort",
+  "workspace": "workspaces/mergesort",
+  "task": "The repository contains one buggy Python algorithm. Run the test suite, locate the defect, make the smallest necessary change, and rerun the tests. Only report success after all tests pass.",
+  "task_zh": "当前仓库包含一个有缺陷的 Python 算法。请先运行测试，定位根因，进行最小必要修改，然后重新运行测试。只有全部测试通过后才能报告成功。",
+  "test_command": "python -m pytest -q",
+  "source_url": "https://github.com/jkoppel/QuixBugs.git",
+  "source_commit": "4257f44b0ff1181dedaedee6a447e133219fcebf",
+  "license": "MIT"
+}

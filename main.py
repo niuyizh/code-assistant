@@ -83,6 +83,11 @@ def main():
 
             print(answer)
 
+            if agent.last_trace_path:
+                print(
+                    f"\nTrace saved to: {agent.last_trace_path}"
+                )
+
         except Exception as e:
 
             print(

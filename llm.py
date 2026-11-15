@@ -5,18 +5,18 @@ import requests
 
 
 class LLMClient:
-    """通过硅基流动调用 LLM。"""
+    """通过deepseek调用 LLM。"""
 
     def __init__(
         self,
-        model: str = "deepseek-ai/DeepSeek-V4-Flash",
+        model: str = "deepseek-flash",
         max_retries: int = 3,
     ):
-        api_key = os.getenv("SILICONFLOW_API_KEY")
+        api_key = os.getenv("DEEPSEEK_API_KEY")
 
         if not api_key:
             raise RuntimeError(
-                "没有找到 SILICONFLOW_API_KEY 环境变量。"
+                "没有找到 DEEPSEEK_API_KEY 环境变量。"
             )
 
         self.api_key = api_key
@@ -24,7 +24,7 @@ class LLMClient:
         self.max_retries = max_retries
 
         self.url = (
-            "https://api.siliconflow.cn/v1/chat/completions"
+            "https://api.deepseek.com/chat/completions"
         )
 
     def chat(
@@ -42,7 +42,10 @@ class LLMClient:
             "model": self.model,
             "messages": messages,
             "tools": tools,
-            "tool_choice": "auto",
+            "tool_choice": "auto",    
+            "thinking": {
+                "type": "disabled",
+            },
         }
 
         last_error = None

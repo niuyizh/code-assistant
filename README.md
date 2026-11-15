@@ -63,6 +63,7 @@ LLM
 * **Retry / Timeout** for unstable API requests
 * **Workspace Boundary** for repository-level file safety
 * **Execution Trace** for debugging Agent behavior
+* **Verification Gate** that blocks completion after an unverified edit
 * **Max Steps** to prevent infinite Agent loops
 
 ---
@@ -123,6 +124,7 @@ code_assistant/
 ├── main.py
 ├── agent.py
 ├── llm.py
+├── trace_recorder.py
 │
 ├── assets/
 │   └── architecture.png
@@ -137,6 +139,19 @@ code_assistant/
 │   ├── test_tool.py
 │   ├── git_tool.py
 │   └── shell_tool.py
+│
+├── tests/
+│   └── test_agent_runtime.py
+│
+├── traces/
+│   └── README.md
+│
+├── datasets/
+│   ├── README.md
+│   ├── prepare_quixbugs_mini.py
+│   └── quixbugs_mini/
+│       ├── tasks.jsonl
+│       └── workspaces/
 │
 └── demo_project/
     ├── calculator.py
@@ -210,6 +225,16 @@ Since `demo_project` is the default repository, this also works:
 python main.py
 ```
 
+Every run prints the path of its generated JSONL trace when it finishes.
+
+### 6. Run the runtime tests
+
+These tests use a fake LLM and do not require an API key:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
 ---
 
 ## Demo Prompt
@@ -233,6 +258,29 @@ The Agent decides **how** to achieve it.
 ---
 
 ## Example Trace
+
+In addition to terminal output, every run is persisted as
+`traces/<run-id>.jsonl`. The file contains timestamped events and a final
+status such as `completed`, `verified_success`, `max_steps_exceeded`, or
+`error`.
+
+Example JSONL events:
+
+```json
+{"event":"run_start","task":"Fix the failing test"}
+{"event":"tool_call","step":1,"tool":"edit_file","arguments":{"path":"calculator.py"}}
+{"event":"tool_result","step":1,"tool":"edit_file","result":"Successfully edited calculator.py"}
+{"event":"tool_call","step":2,"tool":"run_pytest","arguments":{"path":"."}}
+{"event":"tool_result","step":2,"tool":"run_pytest","result":"Exit code: 0 ..."}
+{"event":"verification","tool":"run_pytest","passed":true}
+{"event":"run_end","status":"verified_success"}
+```
+
+Runtime traces are ignored by Git because they may contain local paths or
+repository content. Review a trace before sharing it. Sensitive fields such
+as API keys, passwords, secrets, and tokens are redacted automatically.
+
+The same events remain visible in the terminal for interactive debugging:
 
 ```text
 ========== Agent Step 1 ==========
@@ -289,7 +337,20 @@ The project includes several lightweight runtime mechanisms to make the Agent mo
 * **Retry / Timeout** — handles network failures and slow LLM API responses
 * **Workspace Boundary** — prevents file access outside the target repository
 * **Max Steps** — prevents uncontrolled infinite execution
-* **Trace / Logging** — records Tool Calls, arguments, and observations
+* **Trace / Logging** — persists Tool Calls, arguments, observations, and outcomes as JSONL
+* **Verification Gate** — after a successful edit, only a later successful pytest run unlocks completion
+
+---
+
+## Mini Evaluation Dataset
+
+`datasets/quixbugs_mini/` contains ten isolated Python bug-fixing tasks derived
+from the MIT-licensed QuixBugs benchmark. Every buggy baseline has at least one
+failing test, and the corresponding upstream fix passes all tests. Correct
+implementations are not included in the task workspaces.
+
+See [`datasets/README.md`](datasets/README.md) for task selection, preparation,
+and run instructions.
 
 ---
 

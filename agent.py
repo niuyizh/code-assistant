@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 
 from llm import LLMClient
+from trace_recorder import TraceRecorder
 from tools import (
     list_files,
     read_file,
@@ -192,6 +193,8 @@ class CodeAgent:
         self,
         workspace: str,
         max_steps: int = 10,
+        llm=None,
+        trace_dir: str | None = None,
     ):
         self.workspace = str(
             Path(workspace).resolve()
@@ -199,7 +202,15 @@ class CodeAgent:
 
         self.max_steps = max_steps
 
-        self.llm = LLMClient()
+        self.llm = llm or LLMClient()
+
+        self.trace_dir = str(
+            Path(trace_dir).resolve()
+            if trace_dir
+            else Path(__file__).parent / "traces"
+        )
+        self.last_trace_path = None
+        self._trace = None
 
         prompt_path = (
             Path(__file__).parent
@@ -217,13 +228,82 @@ class CodeAgent:
         self._last_tool_signature = None
         self._same_tool_call_count = 0
         self._read_file_cache = {}
+        self._code_modified = False
+        self._verified_after_edit = False
         self._run_stats = {
             "steps": 0,
             "tool_calls": 0,
             "unique_tools_used": set(),
             "repeated_calls_blocked": 0,
             "cached_reads_skipped": 0,
+            "verification_gate_blocks": 0,
         }
+
+    def _record_trace(self, event: str, **data):
+        if self._trace is not None:
+            self._trace.record(event, **data)
+
+    def _serializable_run_stats(self) -> dict:
+        return {
+            **self._run_stats,
+            "unique_tools_used": sorted(
+                self._run_stats["unique_tools_used"]
+            ),
+        }
+
+    @staticmethod
+    def _tool_result_succeeded(result: str) -> bool:
+        return result.startswith("Exit code: 0\n")
+
+    @staticmethod
+    def _is_pytest_command(arguments: dict) -> bool:
+        command = arguments.get("command")
+
+        if not isinstance(command, list):
+            return False
+
+        if command[:1] == ["pytest"]:
+            return True
+
+        return command[:3] == ["python", "-m", "pytest"]
+
+    def _update_verification_state(
+        self,
+        tool_name: str,
+        arguments: dict,
+        result: str,
+    ):
+        if (
+            tool_name == "edit_file"
+            and result.startswith("Successfully edited")
+        ):
+            self._code_modified = True
+            self._verified_after_edit = False
+
+            self._record_trace(
+                "workspace_modified",
+                path=arguments.get("path"),
+            )
+            return
+
+        is_verification = tool_name == "run_pytest" or (
+            tool_name == "run_command"
+            and self._is_pytest_command(arguments)
+        )
+
+        if is_verification and self._code_modified:
+            self._verified_after_edit = self._tool_result_succeeded(
+                result
+            )
+
+            self._record_trace(
+                "verification",
+                tool=tool_name,
+                passed=self._verified_after_edit,
+            )
+
+    def _verification_required(self) -> bool:
+        return self._code_modified and not self._verified_after_edit
 
     @staticmethod
     def _tool_signature(
@@ -390,6 +470,10 @@ class CodeAgent:
             "Cached reads skipped: "
             f"{self._run_stats['cached_reads_skipped']}"
         )
+        print(
+            "Verification gate blocks: "
+            f"{self._run_stats['verification_gate_blocks']}"
+        )
 
     def execute_tool(
         self,
@@ -492,6 +576,15 @@ class CodeAgent:
 
         self._reset_runtime_state()
 
+        self._trace = TraceRecorder(self.trace_dir)
+        self.last_trace_path = str(self._trace.path)
+        self._record_trace(
+            "run_start",
+            task=user_query,
+            workspace=self.workspace,
+            max_steps=self.max_steps,
+        )
+
         messages = [
             {
                 "role": "system",
@@ -503,10 +596,20 @@ class CodeAgent:
             },
         ]
 
-        for step in range(
-            1,
-            self.max_steps + 1,
-        ):
+        try:
+            return self._run_loop(messages)
+        except Exception as e:
+            self._record_trace(
+                "run_end",
+                status="error",
+                error_type=type(e).__name__,
+                error=str(e),
+                stats=self._serializable_run_stats(),
+            )
+            raise
+
+    def _run_loop(self, messages: list) -> str:
+        for step in range(1, self.max_steps + 1):
 
             self._run_stats["steps"] = step
 
@@ -523,6 +626,16 @@ class CodeAgent:
                 f"[Model] {actual_model}"
             )
 
+            self._record_trace(
+                "agent_message",
+                step=step,
+                model=actual_model,
+                content=message.get("content"),
+                tool_call_count=len(
+                    message.get("tool_calls") or []
+                ),
+            )
+
             # 把 LLM 的回答加入历史
             messages.append(message)
 
@@ -534,12 +647,50 @@ class CodeAgent:
             # 说明 Agent 认为任务已经完成
             if not tool_calls:
 
+                if self._verification_required():
+                    self._run_stats[
+                        "verification_gate_blocks"
+                    ] += 1
+
+                    gate_message = (
+                        "Runtime verification gate: code was modified, "
+                        "but no successful pytest run has occurred after "
+                        "the latest edit. Run run_pytest (or an allowed "
+                        "pytest command) and only finish after it passes."
+                    )
+
+                    print(f"\n[Verification Gate] {gate_message}")
+                    self._record_trace(
+                        "verification_gate",
+                        step=step,
+                        action="blocked_unverified_completion",
+                    )
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": gate_message,
+                        }
+                    )
+                    continue
+
                 final_answer = (
                     message.get("content")
                     or "Agent finished without text output."
                 )
 
                 self._print_run_summary()
+
+                status = (
+                    "verified_success"
+                    if self._code_modified
+                    else "completed"
+                )
+                self._record_trace(
+                    "run_end",
+                    status=status,
+                    final_answer=final_answer,
+                    stats=self._serializable_run_stats(),
+                )
 
                 return final_answer
 
@@ -563,6 +714,13 @@ class CodeAgent:
 
                 print(
                     f"[Arguments] {arguments}"
+                )
+
+                self._record_trace(
+                    "tool_call",
+                    step=step,
+                    tool=tool_name,
+                    arguments=arguments,
                 )
 
                 self._run_stats["tool_calls"] += 1
@@ -594,6 +752,18 @@ class CodeAgent:
 
                 self._print_observation(result)
 
+                self._record_trace(
+                    "tool_result",
+                    step=step,
+                    tool=tool_name,
+                    result=result,
+                )
+                self._update_verification_state(
+                    tool_name,
+                    arguments,
+                    result,
+                )
+
                 messages.append(
                     {
                         "role": "tool",
@@ -604,7 +774,17 @@ class CodeAgent:
 
         self._print_run_summary()
 
-        return (
+        final_answer = (
             "Agent 达到了最大执行步数，"
             "但还没有产生最终答案。"
         )
+
+        self._record_trace(
+            "run_end",
+            status="max_steps_exceeded",
+            final_answer=final_answer,
+            verification_required=self._verification_required(),
+            stats=self._serializable_run_stats(),
+        )
+
+        return final_answer
